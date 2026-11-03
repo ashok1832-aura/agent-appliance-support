@@ -1,0 +1,22 @@
+.venv/
+venv/
+.git/
+.github/
+**/__pycache__/
+**/*.pyc
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+tests/
+common/tests/
+# Only the rendered config/yaml-config/agent.yaml is needed in the image, not the template.
+config/yaml_config_template/
+# Secrets / local env — runtime env vars are injected by Foundry, never baked in.
+.env
+.env.example
+*.md
+deploy_result.json
+metadata_ids.json
+# Local tool caches and archives — never part of the image.
+.sf/
+*.zip

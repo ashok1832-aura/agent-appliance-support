@@ -1,0 +1,72 @@
+[project]
+name = "maf-singleagent-rag"
+version = "0.1.0"
+description = "Single MAF agent with one Azure AI Search knowledge base (classic or agentic RAG), hosted on Azure AI Foundry"
+requires-python = ">=3.11,<3.12"
+dependencies = [
+    "agent-framework-core==1.19.0",
+    "agent-framework-foundry==1.13.1",
+    "agent-framework-foundry-hosting==1.0.0b260918",
+    "azure-ai-projects==2.3.0",
+    "azure-identity==1.25.3",
+    "azure-keyvault-secrets==4.9.0",
+    # Agentic RAG (Azure AI Search Knowledge Base retrieval). The PREVIEW build is
+    # required: retrieval_reasoning_effort (low/medium query planning) and output_mode
+    # exist only in api-version 2026-05-01-preview — the GA 12.0.0 build supports
+    # "minimal" effort only, which does no query planning.
+    "azure-search-documents==12.1.0b2",
+    "PyYAML==6.0.3",
+    "python-dotenv==1.2.2",
+    "requests==2.34.2",
+    # Fiddler observability + evaluation + monitoring — the implementation lives in
+    # common/{observability,evaluation,monitoring}/providers/fiddler/, copied in at
+    # scaffold time. These are its runtime deps (common/ is plain source, not a package).
+    # Evaluator Rules (monitoring) are plain REST — no fiddler-client.
+    "opentelemetry-sdk==1.43.0",
+    "opentelemetry-exporter-otlp-proto-http==1.43.0",
+    "fiddler-evals",
+    "pandas>=2.0.0",
+    "azure-storage-blob>=12.19.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest==8.0.0",
+    "pytest-asyncio==0.23.5",
+    "ruff==0.4.0",
+    "mypy==1.10.0",
+    "types-PyYAML==6.0.12.20250915",
+    "types-requests==2.32.4.20250913",
+]
+
+[tool.uv]
+# MAF's Foundry hosting layer and the agentic-retrieval Search SDK ship as pre-releases.
+prerelease = "allow"
+# Keep transitive packages on stable releases (they would otherwise resolve to an rc).
+constraint-dependencies = ["fiddler-evals==0.5.0", "pandas==3.0.3", "wrapt==1.17.3"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.ruff.lint.isort]
+# common/ is copied into generated repos at scaffold time — first-party in both places.
+known-first-party = ["src", "common"]
+
+[tool.mypy]
+python_version = "3.11"
+ignore_missing_imports = true
+exclude = ["tests/", "common/"]
+
+[[tool.mypy.overrides]]
+module = ["common.*"]
+follow_imports = "skip"
+
+[tool.pytest.ini_options]
+testpaths = ["tests", "common/tests"]
+asyncio_mode = "auto"
+# fiddler-evals ships a Pydantic v1-style model; its deprecation is not ours to fix.
+filterwarnings = ["ignore:Support for class-based `config` is deprecated:DeprecationWarning"]

@@ -1,0 +1,30 @@
+# rendered from the scaffold payload by the AURA scaffolder
+agent:
+  foundry_project_endpoint: https://singleagentfoundry.services.ai.azure.com/api/projects/proj-default
+  name: appliance-support-agent
+  description: Answers appliance troubleshooting questions from the appliance knowledge base.
+  model: gpt-4.1-mini
+  instruction: |-
+    You are an appliance troubleshooting assistant.
+    Always call search_appliance_kb before answering and answer only from what it returns.
+    Cite the [SOURCE: ...] you used. If the knowledge base has nothing relevant, say so.
+  workspace_id: null
+  project_id: null
+  tools:
+  - name: search_appliance_kb
+    type: azure_search
+    description: Searches the appliance troubleshooting guide for steps that answer the user's question.
+    config:
+      endpoint: https://singleagentaisearch.search.windows.net
+      index_name: rag-1792059714652
+      search_type: semantic
+      top_k: 5
+  Observability:
+    Platform_Name: fiddler
+    Evaluation: https://singleagentsc.blob.core.windows.net/singleagentevaluationdataset/appliance_support_groundtruth.csv
+    Evaluator_Model: fiddler/llama3.1-8b
+    Evaluator_Credential: Fiddler Credential
+  Guardrail: null
+  metadata_fields:
+    domain: appliances
+    year: '2026'

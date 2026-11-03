@@ -1,0 +1,166 @@
+name: Deploy single agent to Azure AI Foundry
+
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build & push image
+    runs-on: ${{ vars.RUNNER_LABEL }}
+    environment: dev
+    timeout-minutes: 30
+    outputs:
+      image_tag:              ${{ steps.meta.outputs.tag }}
+      observability_platform: ${{ steps.agent.outputs.observability_platform }}
+      evaluation_dataset:     ${{ steps.agent.outputs.evaluation_dataset }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+
+      - name: Compute immutable tag
+        id: meta
+        run: echo "tag=${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+
+      - name: Lint, type-check, unit tests
+        run: |
+          set -euo pipefail
+          uv sync --group dev
+          uv run ruff check src/
+          uv run mypy src/
+          uv run pytest tests/unit -v --tb=short
+
+      - name: Read agent config values
+        id: agent
+        run: |
+          uv run python - <<'PYEOF'
+          import os
+          from src.config.config import get_config
+          cfg = get_config()
+          agent = cfg.agent
+          obs = agent.get("Observability") or {}
+          values = {
+              "agent_name": agent["name"],
+              "observability_platform": str(obs.get("Platform_Name") or "").lower(),
+              "evaluation_dataset": obs.get("Evaluation") or "",
+          }
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              for key, value in values.items():
+                  out.write(f"{key}={value}\n")
+          PYEOF
+
+      - name: Azure login
+        uses: azure/login@v2
+        with:
+          client-id:       ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id:       ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: ACR login
+        run: az acr login --name ${{ vars.ACR_NAME }}
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build and push (linux/amd64)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64
+          push: true
+          provenance: false
+          tags: |
+            ${{ vars.ACR_NAME }}.azurecr.io/${{ steps.agent.outputs.agent_name }}:${{ steps.meta.outputs.tag }}
+          cache-from: type=registry,ref=${{ vars.ACR_NAME }}.azurecr.io/${{ steps.agent.outputs.agent_name }}:buildcache
+          cache-to: type=registry,ref=${{ vars.ACR_NAME }}.azurecr.io/${{ steps.agent.outputs.agent_name }}:buildcache,mode=max
+
+  deploy:
+    name: Deploy to Foundry
+    needs: build
+    runs-on: ${{ vars.RUNNER_LABEL }}
+    environment: dev
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+
+      - name: Azure login
+        uses: azure/login@v2
+        with:
+          client-id:       ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id:       ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Register version (metadata service)
+        env:
+          METADATA_SERVICE_URL: ${{ vars.METADATA_SERVICE_URL }}
+          REPO_NAME:            ${{ github.event.repository.name }}
+        run: uv run python -m src.utils.metadata_create
+
+      - name: Deploy hosted agent version
+        env:
+          ACR_NAME:                ${{ vars.ACR_NAME }}
+          KEY_VAULT_NAME:          ${{ vars.KEY_VAULT_NAME }}
+          FOUNDRY_AGENT_IMAGE_TAG: ${{ needs.build.outputs.image_tag }}
+        run: uv run python -m src.agent_deploy
+
+      # Always runs; exits non-zero when the deploy failed, which fails the job.
+      - name: Report outcome (metadata service)
+        if: always()
+        env:
+          METADATA_SERVICE_URL: ${{ vars.METADATA_SERVICE_URL }}
+        run: uv run python -m src.utils.metadata_update
+
+  evaluate:
+    name: Fiddler evaluation
+    needs: [build, deploy]
+    if: needs.build.outputs.observability_platform == 'fiddler' && needs.build.outputs.evaluation_dataset != ''
+    runs-on: ${{ vars.RUNNER_LABEL }}
+    environment: dev
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Azure login
+        uses: azure/login@v2
+        with:
+          client-id:       ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id:       ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      # Agent settings from agent.yaml; Fiddler URL/token from Key Vault — both via src/config.
+      - name: Run Fiddler experiment
+        env:
+          KEY_VAULT_NAME: ${{ vars.KEY_VAULT_NAME }}
+        run: uv run python -m common.evaluation.providers.fiddler.run_experiment
+
+  monitor:
+    name: Fiddler monitoring
+    needs: [build, deploy]
+    if: needs.build.outputs.observability_platform == 'fiddler'
+    runs-on: ${{ vars.RUNNER_LABEL }}
+    environment: dev
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Azure login
+        uses: azure/login@v2
+        with:
+          client-id:       ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id:       ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      # Attaches Fiddler Evaluator Rules to the Application; Fiddler then scores every live
+      # span server-side. Idempotent — already-attached rules are skipped.
+      - name: Provision Fiddler evaluator rules
+        env:
+          KEY_VAULT_NAME: ${{ vars.KEY_VAULT_NAME }}
+        run: uv run python -m common.monitoring.providers.fiddler.setup_evaluator_rules

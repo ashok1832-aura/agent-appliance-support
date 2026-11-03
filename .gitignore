@@ -1,0 +1,15 @@
+.env
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+
+# Pipeline hand-off files
+deploy_result.json
+metadata_ids.json
+
+.vscode/
+.idea/
